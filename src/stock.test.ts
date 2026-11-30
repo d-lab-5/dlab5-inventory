@@ -1,7 +1,7 @@
 import "./fixtures/maker5";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ARTICLE, BOX, MAX_BATCH, batchNames, MAX_BOX_DEPTH, MAX_PROPOSE, UNIT, Refused, accepted, proposalFields, boxFields, boxFits, boxable, fileName, linkFields, UNIT_STEP, articleFields, counts, deletable, mintId, qty, wouldLoop, type Article, kindFits, placeText } from "./stock.js";
+import { ARTICLE, BOX, MAX_BATCH, batchNames, MAX_BOX_DEPTH, MAX_PROPOSE, UNIT, Refused, accepted, proposalFields, boxFields, boxFits, boxable, fileName, linkFields, UNIT_STEP, articleFields, counts, deletable, unitDeletable, mintId, qty, wouldLoop, type Article, kindFits, placeText } from "./stock.js";
 
 // Stock rules (ADR-0008, ADR-0010 in maker-5-shared).
 
@@ -165,4 +165,14 @@ test("link to: a relation between two live units, once, on both ends", async () 
   assert.throws(() => unitLink(psu, { ...pc, state: "retired" }, "powers"), /retired/);
   const full = Array.from({ length: MAX_UNIT_LINKS }, (_, i) => ({ rel: "connects" as const, from: `u-${i}`, at: "", by: "" }));
   assert.throws(() => unitLink(psu, { ...pc, linkedBy: full }, "powers"), /at most/);
+});
+
+test("a unit entered by mistake is deleted, unless it is out, holds something or is linked", () => {
+  const u = { state: "in-stock" as const };
+  assert.equal(unitDeletable(u, 0), undefined);
+  assert.equal(unitDeletable({ state: "retired" }, 0), undefined);
+  assert.match(unitDeletable({ state: "in-use" }, 0)!, /return it/);
+  assert.match(unitDeletable({ ...u, holder: { by: "ann@example.org", at: "2026-01-01" } }, 0)!, /checked out/);
+  assert.match(unitDeletable(u, 1)!, /installed/);
+  assert.match(unitDeletable({ ...u, links: [{ rel: "powers", to: "u-x", at: "2026-01-01", by: "ann@example.org" }] }, 0)!, /unlink/);
 });

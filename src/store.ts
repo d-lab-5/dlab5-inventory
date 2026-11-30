@@ -38,7 +38,7 @@ import {
 } from "./intake.js";
 import {
   ARTICLE, BOX, MAX_UNIT_LINKS, unitLink, MAX_FILE_BYTES, MAX_FILES, MAX_LINKS, LINK_KINDS, UNIT, Refused, UNIT_STEP, articleFields, boxFields, boxFits, boxable,
-  batchNames, supplierRefs, SUPPLIER_REF, counts, fileName, linkFields, mintId, qty, wouldLoop, accepted, deletable, proposalFields, MAX_PROPOSED, MAX_BOX_DEPTH, kindFits, placeText, type PlaceStep,
+  batchNames, supplierRefs, SUPPLIER_REF, counts, fileName, linkFields, mintId, qty, wouldLoop, accepted, deletable, unitDeletable, proposalFields, MAX_PROPOSED, MAX_BOX_DEPTH, kindFits, placeText, type PlaceStep,
   category as stockCategory, inCategory, catalogue,
   type Article, type Box, type BoxFile, type BoxLink, type Step, type Unit
 } from "./stock.js";
@@ -674,6 +674,38 @@ export async function step(actor: Actor, s: Step, spaceId: string, articleId: st
 }
 
 /* -------------------------------------------------------------- units ---- */
+
+/**
+ * Delete a unit entered by mistake (an admin's): the row goes, its article's
+ * count drops if it was in the store, and its codes are freed, so the label
+ * can be bound to the right unit. The history keeps a "delete" line.
+ */
+export async function deleteUnit(actor: Actor, tenantId: string, unitId: string, note?: unknown) {
+  administers(actor, tenantId);
+  const u = await mustUnit(tenantId, unitId);
+  const inside = await query<Unit>({
+    TableName: T.units(), IndexName: "byParent", KeyConditionExpression: "parentId = :p", ExpressionAttributeValues: { ":p": u.id },
+  }, 1);
+  const why = unitDeletable(u, inside.length);
+  if (why) throw new Refused(why);
+  const counted = u.state === "in-stock";
+  await transact([
+    { Delete: { TableName: T.units(), Key: { tenantId, id: unitId },
+      ConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "state" }, ExpressionAttributeValues: { ":s": u.state } } },
+    ...(counted ? [addCounts(tenantId, u.articleId, { onHand: -1, free: -1, reserved: 0 }, { free: 1 })] : []),
+    movement({ tenantId, kind: "delete", articleId: u.articleId, unitId, qty: counted ? 1 : 0, by: actor.by,
+      note: String(note ?? "").slice(0, 300) || u.serial || u.name || undefined }),
+  ]);
+  const codes = await codesOf(unitId);
+  for (const c of codes) {
+    await doc.send(new UpdateCommand({
+      TableName: T.codes(), Key: { pk: c.pk },
+      UpdateExpression: c.kind === "m5" ? "REMOVE #tg, targetKind, boundBy, boundAt" : "SET retiredAt = :at REMOVE #tg, targetKind",
+      ExpressionAttributeNames: { "#tg": "target" }, ...(c.kind === "m5" ? {} : { ExpressionAttributeValues: { ":at": now() } }),
+    }));
+  }
+  return { deleted: unitId, articleId: u.articleId, codes: codes.map((c) => c.kind === "m5" ? c.value : `${c.kind}:${c.value}`) };
+}
 
 export async function changeUnit(actor: Actor, tenantId: string, unitId: string,
   ch: { location?: string; parentId?: string | null; firmware?: { name: string; version: string }; retire?: boolean; note?: string;

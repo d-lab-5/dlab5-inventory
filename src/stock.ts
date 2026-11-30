@@ -190,6 +190,19 @@ export function deletable(a: Pick<Article, "name" | "reserved">, x: {
   return undefined;
 }
 
+/**
+ * Why a unit may not be deleted, or undefined. Deleting is for a unit entered
+ * by mistake (under the wrong article, twice): one that is out, holds
+ * something or serves another is dealt with first.
+ */
+export function unitDeletable(u: Pick<Unit, "state" | "holder" | "links" | "linkedBy">, inside: number): string | undefined {
+  if (u.state === "reserved" || u.state === "in-use") return `That unit is ${u.state}: return it first.`;
+  if (u.holder) return `That unit is checked out to ${u.holder.by}: check it in first.`;
+  if (inside > 0) return "Something is installed in that unit: take it out first.";
+  if ((u.links?.length ?? 0) + (u.linkedBy?.length ?? 0) > 0) return "That unit is linked to another: unlink it first.";
+  return undefined;
+}
+
 /* -- articles an edge proposes (ADR-0014) ---------------------------------- */
 
 export const MAX_PROPOSE = 50;      // in one call

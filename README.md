@@ -12,7 +12,7 @@ Each product has its own tables and its own vocabulary. The rules, the store and
 Install it from a tag:
 
 ```sh
-npm i github:d-lab-5/dlab5-inventory#v0.1.0
+npm i github:d-lab-5/dlab5-inventory#v0.2.0
 ```
 
 Configure it once, when a function starts. Everything a product decides is in its profile (`src/profile.ts`):
