@@ -1,0 +1,55 @@
+{
+  "name": "@dlab5/inventory",
+  "version": "0.1.0",
+  "description": "The inventory both D-LAB-5 products keep: articles, units, boxes, codes, intake and orders, in DynamoDB.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/*.test.ts"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.658.0",
+    "@aws-sdk/client-s3": "^3.658.0",
+    "@aws-sdk/lib-dynamodb": "^3.658.0",
+    "@aws-sdk/s3-request-presigner": "^3.658.0",
+    "n3": "~1.26.0"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.658.0",
+    "@aws-sdk/client-s3": "^3.658.0",
+    "@aws-sdk/lib-dynamodb": "^3.658.0",
+    "@aws-sdk/s3-request-presigner": "^3.658.0",
+    "@types/n3": "~1.26.4",
+    "@types/node": "^22.7.0",
+    "@zazuko/env-node": "^1.0.4",
+    "n3": "~1.26.0",
+    "rdf-validate-shacl": "^0.6.5",
+    "tsx": "^4.23.15",
+    "typescript": "^5.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/d-lab-5/dlab5-inventory.git"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
