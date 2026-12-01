@@ -11,7 +11,9 @@
 //   SHACL check of a datasheet.
 
 export interface CategoryItem { code: string; top: string | null; label: Record<string, string> }
-export interface ConnectorItem { code: string; group?: string; label: Record<string, string>; words?: string; hint?: Record<string, string> }
+export interface ConnectorItem { code: string; group?: string; label: Record<string, string>; words?: string; hint?: Record<string, string>;
+  /** the other sockets its plug goes into: a hybrid E/F plug into a German and a French one */
+  fits?: string[] }
 export interface Space { id: string; tenantId: string; tenantName?: string; name: string; kind: "shared" | "private" }
 
 export interface Foreign {

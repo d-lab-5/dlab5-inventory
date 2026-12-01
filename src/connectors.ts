@@ -41,21 +41,28 @@ export function connectorWords(list: ArticleConnector[] | undefined): string {
   }).join(" ");
 }
 
-/** An article has a connector, or one of a group's ("usb"). */
+/** A plug of the one goes into a socket of the other: the same connector, or one it fits (ontology m5:fitsInto). */
+export function goesInto(plug: string, socket: string): boolean {
+  return plug === socket || Boolean(vocab().find((c) => c.code === plug)?.fits?.includes(socket));
+}
+
 /**
  * Whether two articles plug together (link to): a plug of one in a socket of
- * the other, by the same code. Unknown when either lists no connectors.
+ * the other, by the same code or one the plug fits (a hybrid E/F plug in a
+ * French socket). Unknown when either lists no connectors.
  */
 export function plugsInto(a?: ArticleConnector[], b?: ArticleConnector[]): { fits: string[] } | null {
   if (!a?.length || !b?.length) return null;
   const fits = new Set<string>();
   for (const x of a) for (const y of b) {
-    if (x.c !== y.c) continue;
-    if ((x.side === "plug" && y.side === "socket") || (x.side === "socket" && y.side === "plug") || !x.side || !y.side) fits.add(x.c);
+    if (x.side === "plug" && y.side === "socket") { if (goesInto(x.c, y.c)) fits.add(x.c); }
+    else if (x.side === "socket" && y.side === "plug") { if (goesInto(y.c, x.c)) fits.add(y.c); }
+    else if (!x.side || !y.side) { if (goesInto(x.c, y.c)) fits.add(x.c); else if (goesInto(y.c, x.c)) fits.add(y.c); }
   }
   return { fits: [...fits] };
 }
 
+/** An article has a connector, or one of a group's ("usb"). */
 export function hasConnector(list: ArticleConnector[] | undefined, code: string): boolean {
   if (!code) return true;
   const group = vocab().find((c) => c.code === code && !c.group);
