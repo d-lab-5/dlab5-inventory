@@ -186,6 +186,17 @@ export function articleFields(a: Record<string, unknown>, existing?: Article) {
 }
 
 /**
+ * A variant's fields from the article it is copied from: all a person set,
+ * but the part number and shop numbers, which are what tell variants apart;
+ * the name says it is a copy until it is changed.
+ */
+export function duplicateFields(existing: Article) {
+  const f = articleFields({}, existing);
+  const name = `${f.name} (copy)`.length <= 120 ? `${f.name} (copy)` : `${f.name.slice(0, 113)} (copy)`;
+  return { ...f, name, mpn: undefined, supplierRefs: undefined };
+}
+
+/**
  * Whether an article made by mistake may be deleted, and if not, why: nothing
  * of it reserved or in use, nothing installed in its units, no open order
  * line expecting it. What it simply has in stock goes with it.

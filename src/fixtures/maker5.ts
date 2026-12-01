@@ -4,6 +4,7 @@
 import { configure } from "../profile.js";
 import { CATEGORY_LIST } from "./categories.generated.js";
 import { CONNECTOR_LIST } from "./connectors.generated.js";
+import { CHARACTERISTICS, SHEET_TEMPLATES } from "./sheetTemplates.generated.js";
 import { validateAbox } from "./validate.js";
 
 export const MAKER5 = configure({
@@ -17,5 +18,7 @@ export const MAKER5 = configure({
     cable: "cables", consumable: "consumables", tool: "tools", other: "other",
   },
   connectors: CONNECTOR_LIST as never,
+  characteristics: CHARACTERISTICS,
+  sheetTemplates: SHEET_TEMPLATES,
   validateSheet: validateAbox,
 });
