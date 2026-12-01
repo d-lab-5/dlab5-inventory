@@ -56,6 +56,10 @@ export type Tracking = (typeof TRACKING)[number];
 export interface Article {
   tenantId: string; id: string; name: string; category: string; tracking: Tracking; unit: string;
   manufacturer?: string; mpn?: string; minStock?: number; location?: string; note?: string; datasheet?: string;
+  /** Whose name is on it when the maker's is not: a distributor's own brand (AZDelivery, Joy-IT). */
+  distributor?: string;
+  /** The datasheet as text for people, in Markdown, beside the Turtle for agents. */
+  sheetMd?: { md: string; at: string; by: string };
   /** Where it was bought (ADR-0023): "amazon.de:B0…". */
   supplierRefs?: string[];
   onHand: number; reserved: number; free: number;
@@ -142,6 +146,12 @@ export function supplierRefs(had: unknown, more: unknown = []): string[] | undef
   return out.length ? out : undefined;
 }
 
+/** The name it goes by: the maker's, else the distributor's; none when neither is known. */
+export const brandOf = (a: Pick<Article, "manufacturer" | "distributor">) => a.manufacturer || a.distributor || undefined;
+
+/** The longest Markdown datasheet kept on an article, in characters. */
+export const MAX_SHEET_MD = 20000;
+
 /** The fields a person may set on an article; counts are never set this way. */
 export function articleFields(a: Record<string, unknown>, existing?: Article) {
   const name = text(a.name ?? existing?.name, 120);
@@ -165,6 +175,7 @@ export function articleFields(a: Record<string, unknown>, existing?: Article) {
   return {
     name, category: CATEGORIES.includes(category) ? category : legacy(category), tracking, unit, minStock, datasheet,
     manufacturer: text(a.manufacturer ?? existing?.manufacturer, 80),
+    distributor: text(a.distributor ?? existing?.distributor, 80),
     mpn: text(a.mpn ?? existing?.mpn, 80),
     location: text(a.location ?? existing?.location, 80),
     note: text(a.note ?? existing?.note, 500),

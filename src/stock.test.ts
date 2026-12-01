@@ -176,3 +176,13 @@ test("a unit entered by mistake is deleted, unless it is out, holds something or
   assert.match(unitDeletable(u, 1)!, /installed/);
   assert.match(unitDeletable({ ...u, links: [{ rel: "powers", to: "u-x", at: "2026-01-01", by: "ann@example.org" }] }, 0)!, /unlink/);
 });
+
+test("a brand is the maker's, else the distributor's; the distributor is kept", async () => {
+  const { brandOf } = await import("./stock.js");
+  const f = articleFields({ name: "Example board", distributor: " Example Distribution " });
+  assert.equal(f.distributor, "Example Distribution");
+  assert.equal(brandOf(f), "Example Distribution");
+  assert.equal(brandOf({ manufacturer: "Example Maker", distributor: "Example Distribution" }), "Example Maker");
+  assert.equal(brandOf({}), undefined);
+  assert.equal(articleFields({ name: "Example board" }, { ...f, distributor: "Example Distribution" } as never).distributor, "Example Distribution");
+});

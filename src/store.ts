@@ -40,7 +40,7 @@ import {
   ARTICLE, BOX, MAX_UNIT_LINKS, unitLink, MAX_FILE_BYTES, MAX_FILES, MAX_LINKS, LINK_KINDS, UNIT, Refused, UNIT_STEP, articleFields, boxFields, boxFits, boxable,
   batchNames, supplierRefs, SUPPLIER_REF, counts, fileName, linkFields, mintId, qty, wouldLoop, accepted, deletable, unitDeletable, proposalFields, MAX_PROPOSED, MAX_BOX_DEPTH, kindFits, placeText, type PlaceStep,
   category as stockCategory, inCategory, catalogue,
-  type Article, type Box, type BoxFile, type BoxLink, type Step, type Unit
+  type Article, type Box, type BoxFile, type BoxLink, type Step, type Unit, MAX_SHEET_MD,
 } from "./stock.js";
 
 export { Refused, BadCode, ForeignLabel };
@@ -145,7 +145,7 @@ export async function listArticles(actor: Actor, tenantId: string, q = "", categ
     .map((a) => ({ ...a, category: stockCategory(a.category) }))
     .filter((a) => inCategory(a.category, category))
     .filter((a) => hasConnector(a.connectors, connector))
-    .filter((a) => words.every((w) => `${a.name} ${a.manufacturer ?? ""} ${a.mpn ?? ""} ${a.location ?? ""} ${connectorWords(a.connectors)}`.toLowerCase().includes(w)))
+    .filter((a) => words.every((w) => `${a.name} ${a.manufacturer ?? ""} ${a.distributor ?? ""} ${a.mpn ?? ""} ${a.location ?? ""} ${connectorWords(a.connectors)}`.toLowerCase().includes(w)))
     .map(({ sheet, sheetProposed, ...a }) => ({ ...a, low: a.minStock !== undefined && a.free < a.minStock,
       ...(sheet ? { hasSheet: true } : {}), ...(sheetProposed ? { sheetWaits: true } : {}) }))
     .sort((x, y) => x.name.localeCompare(y.name));
@@ -448,6 +448,23 @@ export async function saveDatasheet(actor: Actor, tenantId: string, articleId: s
     ConditionExpression: "attribute_exists(id)", ExpressionAttributeValues: { ":s": { ttl: f.ttl, at, by: actor.by }, ":at": at },
   }));
   return { saved: articleId, sheet: f.sheet };
+}
+
+/** The datasheet as Markdown, for people (an admin's); empty removes it. */
+export async function saveSheetMd(actor: Actor, tenantId: string, articleId: string, md: unknown) {
+  administers(actor, tenantId);
+  await mustArticle(tenantId, articleId);
+  const text = String(md ?? "").replace(/\r\n?/g, "\n").trim();
+  if (text.length > MAX_SHEET_MD) throw new Refused(`A datasheet text is up to ${MAX_SHEET_MD} characters.`);
+  const at = now();
+  await doc.send(new UpdateCommand(text ? {
+    TableName: T.articles(), Key: { tenantId, id: articleId }, UpdateExpression: "SET sheetMd = :s, updatedAt = :at",
+    ConditionExpression: "attribute_exists(id)", ExpressionAttributeValues: { ":s": { md: text, at, by: actor.by }, ":at": at },
+  } : {
+    TableName: T.articles(), Key: { tenantId, id: articleId }, UpdateExpression: "SET updatedAt = :at REMOVE sheetMd",
+    ConditionExpression: "attribute_exists(id)", ExpressionAttributeValues: { ":at": at },
+  }));
+  return text ? { saved: articleId } : { removed: articleId };
 }
 
 export async function proposeDatasheet(actor: Actor, tenantId: string, articleId: string, ttl: unknown) {
