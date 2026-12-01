@@ -11,7 +11,17 @@
 //   SHACL check of a datasheet.
 
 export interface CategoryItem { code: string; top: string | null; label: Record<string, string> }
-export interface ConnectorItem { code: string; group?: string; label: Record<string, string>; words?: string; hint?: Record<string, string> }
+export interface ConnectorItem { code: string; group?: string; label: Record<string, string>; words?: string; hint?: Record<string, string>;
+  /** the other sockets its plug goes into: a hybrid E/F plug into a German and a French one */
+  fits?: string[] }
+/** What a datasheet value means (ADR-0031 in maker-5-shared): one characteristic of a template. */
+export interface CharacteristicItem {
+  code: string; iri: string; label: Record<string, string>; kind: "number" | "range" | "text" | "choice" | "yesno";
+  unitCode?: string; unitText?: string; match?: { kind: "exact" | "close"; iri: string };
+  choices?: Array<{ code: string; label: Record<string, string> }>;
+}
+/** The characteristics a category's datasheet asks for; category "" is every article's. */
+export interface SheetTemplateItem { category: string; asks: string[] }
 export interface Space { id: string; tenantId: string; tenantName?: string; name: string; kind: "shared" | "private" }
 
 export interface Foreign {
@@ -42,6 +52,9 @@ export interface Profile {
   rooms: boolean;
   /** Connectors (ADR-0029 in maker-5-shared); empty where a product has none. */
   connectors: ConnectorItem[];
+  /** Datasheet characteristics and templates (ADR-0031); none where a product has none. */
+  characteristics?: CharacteristicItem[];
+  sheetTemplates?: SheetTemplateItem[];
   /** The product's workspaces, where parts are taken for a product; none in a home. */
   spaces: {
     get(id: string): Promise<Space | null>;

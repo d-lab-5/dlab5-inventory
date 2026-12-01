@@ -11,4 +11,5 @@ export * from "./docs.js";
 export * from "./pictures.js";
 export * from "./connectors.js";
 export * from "./datasheet.js";
+export * from "./templates.js";
 export * as store from "./store.js";

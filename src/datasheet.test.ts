@@ -39,3 +39,23 @@ test("what does not fit is refused", async () => {
   await assert.rejects(datasheetFields("", A), /empty/);
   await assert.rejects(datasheetFields(SHEET, "nope"), Refused);
 });
+
+// ADR-0031: templates, and values that name their characteristic
+test("a category's form is every article's, then its top's, then its own", async () => {
+  const { templateFor } = await import("./templates.js");
+  const codes = templateFor("power/batteries").map((c) => c.code);
+  assert.deepEqual(codes.slice(0, 5), ["length", "width", "height", "weight", "operating-temperature"]);
+  assert.ok(codes.includes("capacity") && codes.includes("cell-size"));
+  assert.ok(templateFor("sensors/motion").some((c) => c.code === "measuring-range"), "a sub has its top's");
+  assert.deepEqual(templateFor("other").map((c) => c.code), ["length", "width", "height", "weight", "operating-temperature"]);
+  assert.equal(templateFor("controllers/sbc").filter((c) => c.code === "input-voltage").length, 1);
+});
+
+test("a value names its characteristic, in that characteristic's unit", async () => {
+  const C = "https://maker-5.cloud/ontology#Char-";
+  const named = SHEET.replace('schema:name "Output voltage" ;', `schema:name "Output voltage" ; schema:propertyID <${C}output-voltage> ;`);
+  const got = await datasheetFields(named, A);
+  assert.equal(got.sheet.values.find((v) => v.name === "Output voltage")?.propertyID, `${C}output-voltage`);
+  await assert.rejects(datasheetFields(named.replace('schema:value 20 ; schema:unitCode "VLT"', 'schema:value 20 ; schema:unitCode "AMP"'), A), /in V, not A/);
+  await assert.rejects(datasheetFields(named.replace(`${C}output-voltage`, `${C}no-such`), A), /no characteristic/);
+});

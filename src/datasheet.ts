@@ -10,6 +10,7 @@
 
 import N3 from "n3";
 import { profile } from "./profile.js";
+import { characteristic } from "./templates.js";
 import { ARTICLE, Refused } from "./stock.js";
 
 export const MAX_SHEET_BYTES = 32_000;
@@ -26,9 +27,12 @@ export const sheetIri = (id: string) => `${articleIri(id)}/datasheet`;
 export const UNIT_LABEL: Record<string, string> = {
   VLT: "V", "2Z": "mV", AMP: "A", "4K": "mA", WTT: "W", KWT: "kW", MMT: "mm", CMT: "cm", MTR: "m", GRM: "g", KGM: "kg",
   HTZ: "Hz", KHZ: "kHz", MHZ: "MHz", A86: "GHz", OHM: "Ω", CEL: "°C", E09: "mAh", AMH: "Ah", "4L": "MB", E34: "GB", C62: "",
+  LUM: "lm", KEL: "K", M46: "rpm", NU: "N·m", P1: "%", MMK: "mm²", INH: "in", DD: "°", SEC: "s",
 };
 
-export interface SheetValue { name: string; value?: string; min?: string; max?: string; unit?: string; unitCode?: string }
+export interface SheetValue { name: string; value?: string; min?: string; max?: string; unit?: string; unitCode?: string;
+  /** The characteristic it is (ADR-0031): an m5:Char-… IRI. */
+  propertyID?: string }
 export interface SheetPin { number?: number; name: string; role?: string }
 export interface Sheet { url?: string; description?: string; values: SheetValue[]; interfaces: string[]; pins: SheetPin[] }
 
@@ -59,6 +63,18 @@ export async function datasheetFields(ttl: unknown, articleId: string): Promise<
     w.addQuads(out);
     w.end((err, result) => (err ? reject(err) : resolve(result ?? "")));
   });
+  // a value that names its characteristic is in that characteristic's unit (ADR-0031)
+  if (profile().characteristics?.length) {
+    const store = new N3.Store(out);
+    for (const v of store.getObjects(me, namedNode(SCHEMA + "additionalProperty"), null)) {
+      const id = store.getObjects(v, namedNode(SCHEMA + "propertyID"), null)[0]?.value;
+      if (!id) continue;
+      const c = characteristic(id);
+      if (!c) throw new Refused(`${id} is no characteristic of a datasheet template.`);
+      const unit = store.getObjects(v, namedNode(SCHEMA + "unitCode"), null)[0]?.value;
+      if (unit && unit !== c.unitCode) throw new Refused(`${c.label.en ?? c.code} is in ${c.unitCode ? UNIT_LABEL[c.unitCode] || c.unitCode : "no unit code"}, not ${UNIT_LABEL[unit] ?? unit}.`);
+    }
+  }
   const verdict = await profile().validateSheet(written);
   if (!verdict.ok) throw new Refused(`The datasheet does not fit: ${verdict.problems.slice(0, 3).join("; ")}`);
   return { ttl: written, sheet: readSheet(written, articleId) };
@@ -71,8 +87,10 @@ export function readSheet(ttl: string, articleId: string): Sheet {
   const one = (s: N3.Term, p: string) => store.getObjects(s as N3.Quad_Subject, namedNode(p), null)[0]?.value;
   const values = store.getObjects(me, namedNode(SCHEMA + "additionalProperty"), null).map((v) => {
     const unitCode = one(v, SCHEMA + "unitCode");
+    const propertyID = one(v, SCHEMA + "propertyID");
     return { name: one(v, SCHEMA + "name") ?? "", value: one(v, SCHEMA + "value"), min: one(v, SCHEMA + "minValue"),
-      max: one(v, SCHEMA + "maxValue"), unitCode, unit: unitCode ? UNIT_LABEL[unitCode] ?? unitCode : undefined };
+      max: one(v, SCHEMA + "maxValue"), unitCode, unit: unitCode ? UNIT_LABEL[unitCode] ?? unitCode : undefined,
+      ...(propertyID ? { propertyID } : {}) };
   });
   const pins = store.getObjects(me, namedNode(M5 + "hasPin"), null).map((p) => {
     const n = one(p, M5 + "pinNumber");

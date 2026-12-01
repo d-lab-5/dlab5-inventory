@@ -30,7 +30,7 @@ import { MAX_PICTURES, PICTURE_ID, ownerKind, pictureFields, pictureKey, roomFor
 import { DOC_ID, MAX_DOCS as MAX_DOCS_ON, docFields, sameDoc, withDocs, type DocFile } from "./docs.js";
 import { MAX_LINES, MAX_OPEN, arrive, fromLine, lineCheckIn, lineFields, lineKey, orderFields, supplierRef, type OrderLine } from "./orders.js";
 import { checkOrder as checkLines, type CheckLine } from "./match.js";
-import { datasheetFields, readSheet } from "./datasheet.js";
+import { articleIri, datasheetFields, readSheet } from "./datasheet.js";
 import { connectorFields, connectorWords, hasConnector, plugsInto } from "./connectors.js";
 import { BadCode, ForeignLabel, codeKey, family as familyOf, labelUrl, mintOwn, normalise, type Code, type Family } from "./codes.js";
 import {
@@ -40,7 +40,7 @@ import {
   ARTICLE, BOX, MAX_UNIT_LINKS, unitLink, MAX_FILE_BYTES, MAX_FILES, MAX_LINKS, LINK_KINDS, UNIT, Refused, UNIT_STEP, articleFields, boxFields, boxFits, boxable,
   batchNames, supplierRefs, SUPPLIER_REF, counts, fileName, linkFields, mintId, qty, wouldLoop, accepted, deletable, unitDeletable, proposalFields, MAX_PROPOSED, MAX_BOX_DEPTH, kindFits, placeText, type PlaceStep,
   category as stockCategory, inCategory, catalogue,
-  type Article, type Box, type BoxFile, type BoxLink, type Step, type Unit
+  type Article, type Box, type BoxFile, type BoxLink, type Step, type Unit, MAX_SHEET_MD, duplicateFields,
 } from "./stock.js";
 
 export { Refused, BadCode, ForeignLabel };
@@ -145,7 +145,7 @@ export async function listArticles(actor: Actor, tenantId: string, q = "", categ
     .map((a) => ({ ...a, category: stockCategory(a.category) }))
     .filter((a) => inCategory(a.category, category))
     .filter((a) => hasConnector(a.connectors, connector))
-    .filter((a) => words.every((w) => `${a.name} ${a.manufacturer ?? ""} ${a.mpn ?? ""} ${a.location ?? ""} ${connectorWords(a.connectors)}`.toLowerCase().includes(w)))
+    .filter((a) => words.every((w) => `${a.name} ${a.manufacturer ?? ""} ${a.distributor ?? ""} ${a.mpn ?? ""} ${a.location ?? ""} ${connectorWords(a.connectors)}`.toLowerCase().includes(w)))
     .map(({ sheet, sheetProposed, ...a }) => ({ ...a, low: a.minStock !== undefined && a.free < a.minStock,
       ...(sheet ? { hasSheet: true } : {}), ...(sheetProposed ? { sheetWaits: true } : {}) }))
     .sort((x, y) => x.name.localeCompare(y.name));
@@ -367,6 +367,46 @@ export async function saveArticle(actor: Actor, tenantId: string, a: Record<stri
 }
 
 /**
+ * A variant of an article (the 32 GB of a 16 GB card): everything but its
+ * units, stock, codes and history, and but its part number and shop numbers
+ * (duplicateFields). Its connectors, datasheet (made the new article's own),
+ * datasheet text, documents and pictures come along. An admin's.
+ */
+export async function duplicateArticle(actor: Actor, tenantId: string, id: string) {
+  administers(actor, tenantId);
+  const from = await mustArticle(tenantId, id);
+  const newId = mintId("a");
+  const at = now();
+  const item: Article & Record<string, unknown> = {
+    ...duplicateFields(from), tenantId, id: newId, onHand: 0, reserved: 0, free: 0, createdAt: at, updatedAt: at, createdBy: actor.by,
+    ...(from.connectors ? { connectors: from.connectors } : {}),
+    ...(from.sheetMd ? { sheetMd: from.sheetMd } : {}),
+    ...(from.files?.length ? { files: from.files } : {}),
+  } as Article & Record<string, unknown>;
+  const sheet = (from as { sheet?: { ttl: string } }).sheet;
+  if (sheet?.ttl) {
+    // the datasheet's IRIs name its article: written again for the new one
+    const f = await datasheetFields(sheet.ttl.split(articleIri(from.id)).join(articleIri(newId)), newId);
+    item.sheet = { ttl: f.ttl, at, by: actor.by };
+  }
+  await transact([
+    { Put: { TableName: T.articles(), Item: item, ConditionExpression: "attribute_not_exists(id)" } },
+    movement({ tenantId, kind: "duplicate", articleId: newId, qty: 0, by: actor.by, note: `duplicated from ${from.id}` }),
+  ], "The copy could not be made; try again.");
+  const photos = ((from as { photos?: Picture[] }).photos ?? []).slice(0, MAX_PICTURES);
+  for (const ph of photos) {
+    const pictureId = randomBytes(6).toString("hex");
+    try {
+      await s3.send(new CopyObjectCommand({
+        Bucket: BUCKET(), CopySource: `${BUCKET()}/${pictureKey(tenantId, from.id, ph.id)}`, Key: pictureKey(tenantId, newId, pictureId),
+      }));
+      await addPicture(actor, tenantId, newId, { ...ph, id: pictureId, at, by: actor.by });
+    } catch { /* a picture that cannot be copied is left behind; the copy stands */ }
+  }
+  return item;
+}
+
+/**
  * An edge proposes articles a BOM needs (ADR-0014). Each is made with no
  * stock and marked proposed until an admin accepts it; one whose name an
  * article already has is not made again, and the existing one is returned.
@@ -448,6 +488,23 @@ export async function saveDatasheet(actor: Actor, tenantId: string, articleId: s
     ConditionExpression: "attribute_exists(id)", ExpressionAttributeValues: { ":s": { ttl: f.ttl, at, by: actor.by }, ":at": at },
   }));
   return { saved: articleId, sheet: f.sheet };
+}
+
+/** The datasheet as Markdown, for people (an admin's); empty removes it. */
+export async function saveSheetMd(actor: Actor, tenantId: string, articleId: string, md: unknown) {
+  administers(actor, tenantId);
+  await mustArticle(tenantId, articleId);
+  const text = String(md ?? "").replace(/\r\n?/g, "\n").trim();
+  if (text.length > MAX_SHEET_MD) throw new Refused(`A datasheet text is up to ${MAX_SHEET_MD} characters.`);
+  const at = now();
+  await doc.send(new UpdateCommand(text ? {
+    TableName: T.articles(), Key: { tenantId, id: articleId }, UpdateExpression: "SET sheetMd = :s, updatedAt = :at",
+    ConditionExpression: "attribute_exists(id)", ExpressionAttributeValues: { ":s": { md: text, at, by: actor.by }, ":at": at },
+  } : {
+    TableName: T.articles(), Key: { tenantId, id: articleId }, UpdateExpression: "SET updatedAt = :at REMOVE sheetMd",
+    ConditionExpression: "attribute_exists(id)", ExpressionAttributeValues: { ":at": at },
+  }));
+  return text ? { saved: articleId } : { removed: articleId };
 }
 
 export async function proposeDatasheet(actor: Actor, tenantId: string, articleId: string, ttl: unknown) {

@@ -41,4 +41,9 @@ test("link to: whether two articles plug together", async () => {
   assert.deepEqual(plugsInto([{ c: "barrel-55-21", side: "plug" }], [{ c: "barrel-55-25", side: "socket" }]), { fits: [] });
   assert.deepEqual(plugsInto([{ c: "usb-c", side: "plug" }], [{ c: "usb-c", side: "plug" }]), { fits: [] }, "two plugs do not");
   assert.equal(plugsInto([], [{ c: "usb-c" }]), null, "unknown without a list");
+  // mains: the hybrid E/F plug goes into a German and a French socket; an old Schuko-only plug not into a French one
+  assert.deepEqual(plugsInto([{ c: "cee-7-7", side: "plug" }], [{ c: "french-e", side: "socket" }]), { fits: ["cee-7-7"] });
+  assert.deepEqual(plugsInto([{ c: "schuko", side: "socket", n: 6 }], [{ c: "cee-7-7", side: "plug" }]), { fits: ["cee-7-7"] });
+  assert.deepEqual(plugsInto([{ c: "schuko", side: "plug" }], [{ c: "french-e", side: "socket" }]), { fits: [] });
+  assert.deepEqual(plugsInto([{ c: "french-e", side: "socket" }], [{ c: "euro" }]), { fits: ["euro"] }, "a side not said");
 });

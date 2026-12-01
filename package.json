@@ -1,6 +1,6 @@
 {
   "name": "@dlab5/inventory",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "description": "The inventory both D-LAB-5 products keep: articles, units, boxes, codes, intake and orders, in DynamoDB.",
   "license": "AGPL-3.0-only",
   "type": "module",

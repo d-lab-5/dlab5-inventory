@@ -176,3 +176,28 @@ test("a unit entered by mistake is deleted, unless it is out, holds something or
   assert.match(unitDeletable(u, 1)!, /installed/);
   assert.match(unitDeletable({ ...u, links: [{ rel: "powers", to: "u-x", at: "2026-01-01", by: "ann@example.org" }] }, 0)!, /unlink/);
 });
+
+test("a brand is the maker's, else the distributor's; the distributor is kept", async () => {
+  const { brandOf } = await import("./stock.js");
+  const f = articleFields({ name: "Example board", distributor: " Example Distribution " });
+  assert.equal(f.distributor, "Example Distribution");
+  assert.equal(brandOf(f), "Example Distribution");
+  assert.equal(brandOf({ manufacturer: "Example Maker", distributor: "Example Distribution" }), "Example Maker");
+  assert.equal(brandOf({}), undefined);
+  assert.equal(articleFields({ name: "Example board" }, { ...f, distributor: "Example Distribution" } as never).distributor, "Example Distribution");
+});
+
+test("a variant copies all but the part number and shop numbers, and says it is a copy", async () => {
+  const { duplicateFields } = await import("./stock.js");
+  const a = { ...articleFields({ name: "Example card 16 GB", category: "controllers/storage", tracking: "serial", manufacturer: "Example Maker",
+    mpn: "EX-16G", supplierRefs: ["amazon.de:B0EXAMPLE1"], note: "fast" }), tenantId: "t-x", id: "a-23456789ab", onHand: 3, reserved: 0, free: 3 } as Article;
+  const d = duplicateFields(a);
+  assert.equal(d.name, "Example card 16 GB (copy)");
+  assert.equal(d.mpn, undefined);
+  assert.equal(d.supplierRefs, undefined);
+  assert.equal(d.manufacturer, "Example Maker");
+  assert.equal(d.tracking, "serial");
+  assert.equal(d.note, "fast");
+  assert.ok(!("onHand" in d));
+  assert.ok(duplicateFields({ ...a, name: "x".repeat(120) }).name.length <= 120);
+});
