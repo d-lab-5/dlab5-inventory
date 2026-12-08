@@ -32,6 +32,7 @@ import { DOC_ID, MAX_DOCS as MAX_DOCS_ON, docFields, sameDoc, withDocs, type Doc
 import { MAX_LINES, MAX_OPEN, arrive, fromLine, lineCheckIn, lineFields, lineKey, orderFields, supplierRef, type OrderLine } from "./orders.js";
 import { checkOrder as checkLines, type CheckLine } from "./match.js";
 import { articleIri, datasheetFields, readSheet } from "./datasheet.js";
+import { SYNC_FIELDS, changedHere, samePart, syncView, takeIncoming, twinFields, type SyncView, type Twin } from "./sync.js";
 import { connectorFields, connectorWords, hasConnector, plugsInto } from "./connectors.js";
 import { BadCode, ForeignLabel, codeKey, family as familyOf, labelUrl, mintOwn, normalise, type Code, type Family } from "./codes.js";
 import {
@@ -2272,3 +2273,79 @@ async function carryPhotos(actor: Actor, tenantId: string, item: IntakeItem, own
     console.warn("intake photos not carried over", (e as Error).message);
   }
 }
+
+/* -- in step with another system (sync.ts) --------------------------------- */
+
+type Synced = Article & { updatedAt?: string; twin?: Twin };
+
+/** The articles kept in step that changed here since they were last the same as their twin: what to send. */
+export async function syncedArticles(actor: Actor, tenantId: string, system: string): Promise<SyncView[]> {
+  reads(actor, tenantId);
+  const all = await query<Synced>({
+    TableName: T.articles(), KeyConditionExpression: "tenantId = :t", FilterExpression: "#s = :y",
+    ExpressionAttributeNames: { "#s": "sync" }, ExpressionAttributeValues: { ":t": tenantId, ":y": true },
+  }, 5000);
+  return all.filter((a) => !a.twin || a.twin.system === system).filter(changedHere).map(syncView);
+}
+
+/**
+ * An article of another system, applied here: its twin (by the id it carries
+ * or by part number), its fields taken unless this one changed later, or a
+ * new article kept in step. The twin is remembered, and `syncedAt` set to the
+ * article's own `updatedAt`, so taking a change never sends it back.
+ */
+export async function applyTwin(actor: Actor, tenantId: string, system: string, incoming: SyncView & { url?: string }) {
+  administers(actor, tenantId);
+  if (!incoming?.id || !incoming.fields) throw new Refused("No article to apply.");
+  const all = await query<Synced>({ TableName: T.articles(), KeyConditionExpression: "tenantId = :t", ExpressionAttributeValues: { ":t": tenantId } }, 5000);
+  const raw = incoming.fields as Record<string, unknown>;
+  // the two systems have their own category lists: one this side does not know keeps the local one
+  const knows = (c: unknown) => typeof c === "string" && stockCategory(c) === c;
+  const local =
+    (incoming.twinId ? all.find((a) => a.id === incoming.twinId) : undefined) ??
+    all.find((a) => a.twin?.system === system && a.twin.id === incoming.id) ??
+    all.find((a) => samePart(a, raw as Pick<Article, "manufacturer" | "distributor" | "mpn">));
+  const fields: Record<string, unknown> = { ...raw, category: knows(raw.category) ? raw.category : local?.category ?? "other" };
+  const at = now();
+  const twin = twinFields({ system, id: incoming.id, url: incoming.url, syncedAt: at })!;
+  if (!local) {
+    const f = articleFields({ ...fields, tracking: profile().tracking[0] ?? "serial" });
+    const item = {
+      ...f, ...(fields.sheetMd ? { sheetMd: fields.sheetMd } : {}), sync: true, twin, tenantId, id: mintId("a"),
+      onHand: 0, reserved: 0, free: 0, createdAt: at, updatedAt: at, createdBy: actor.by,
+    };
+    await doc.send(new PutCommand({ TableName: T.articles(), Item: item, ConditionExpression: "attribute_not_exists(id)" }));
+    return { status: "created" as const, id: item.id };
+  }
+  if (!takeIncoming(local, incoming)) {
+    // changed here later: kept, and sent the other way on the next push
+    return { status: "kept" as const, id: local.id };
+  }
+  const f = articleFields({ ...fields, tracking: local.tracking }, local);
+  const item = { ...local, ...f, ...(fields.sheetMd ? { sheetMd: fields.sheetMd } : {}), sync: true, twin, updatedAt: at };
+  await doc.send(new PutCommand({ TableName: T.articles(), Item: item }));
+  return { status: "updated" as const, id: local.id };
+}
+
+/** After a push: the twin's id there, and that the two are the same as of this article's `updatedAt`. */
+export async function markSynced(actor: Actor, tenantId: string, id: string, twin: { system: string; id: string; url?: string }, sentAt: string) {
+  administers(actor, tenantId);
+  const a = (await mustArticle(tenantId, id)) as Synced;
+  const t = twinFields({ ...twin, syncedAt: sentAt });
+  if (!t) throw new Refused("No twin to remember.");
+  // only if nothing changed since the push was read: else the change goes next time
+  await doc.send(new UpdateCommand({
+    TableName: T.articles(), Key: { tenantId, id: a.id }, UpdateExpression: "SET twin = :t",
+    ConditionExpression: "updatedAt = :u", ExpressionAttributeValues: { ":t": t, ":u": sentAt },
+  })).catch((e: { name?: string }) => { if (e.name !== "ConditionalCheckFailedException") throw e; });
+  return { id: a.id, twin: t };
+}
+
+/** The live unit of an article with this serial number: the same device in another system. */
+export async function findUnitBySerial(actor: Actor, tenantId: string, articleId: string, serial: string) {
+  reads(actor, tenantId);
+  const u = await unitBySerial(tenantId, String(serial ?? ""), String(articleId ?? ""));
+  return u ? { id: u.id, articleId: u.articleId, serial: u.serial, state: u.state } : null;
+}
+
+export { SYNC_FIELDS };

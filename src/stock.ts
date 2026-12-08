@@ -86,6 +86,10 @@ export interface Article {
   /** What it plugs in with (ADR-0029): connectors from m5:Connectors, as plugs or sockets. */
   connectors?: import("./connectors.js").ArticleConnector[];
   sheetProposed?: { ttl: string; at: string; by: string };
+  /** Kept in step with its twin in another system (sync.ts): the descriptive fields, both ways. */
+  sync?: boolean;
+  twin?: import("./sync.js").Twin;
+  updatedAt?: string;
 }
 export interface Unit {
   tenantId: string; id: string; articleId: string; serial?: string; state: (typeof UNIT_STATES)[number];
@@ -192,6 +196,8 @@ export function articleFields(a: Record<string, unknown>, existing?: Article) {
     family: (a.family ?? existing?.family) === "dhc" ? "dhc" as const : undefined,
     supplierRefs: supplierRefs(a.supplierRefs ?? existing?.supplierRefs),
     sameAs,
+    // kept in step with its twin elsewhere (sync.ts); the twin itself is set by the sync, not by a person
+    sync: a.sync === undefined ? existing?.sync : a.sync === true ? true : undefined,
   };
 }
 

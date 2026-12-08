@@ -61,6 +61,18 @@ Help on hover is here too, for the whole app and not only the inventory: mount `
 | `alias` | The product's older codes, kept working. |
 | `validateSheet` | The SHACL check of a datasheet against the product's shapes. |
 
+### Keeping an article in step with another system
+
+`sync.ts` and four store functions keep the descriptive fields of an article
+(`SYNC_FIELDS`: name, category, maker, distributor, part number, datasheet,
+shop numbers) the same in two systems that each keep their own article, id,
+stock, units and labels. A person switches `sync` on; the other system reads
+`syncedArticles` (what changed here since the last sync), writes with
+`applyTwin` (matched by the twin's id, else by part number; the later change
+wins) and confirms with `markSynced`. `findUnitBySerial` finds the same
+device by article and serial. Maker-5 and DigitalHome.Cloud use it
+(maker-5-shared ADR-0037, darkfactory ADR 0023).
+
 ### Tables
 
 A product passes its table names in the environment:
