@@ -2,7 +2,7 @@ import "./fixtures/dhc.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ForeignLabel, foreignOf, labelUrl, markOf, normalise } from "./codes.js";
-import { Refused, boxFields, kindFits } from "./stock.js";
+import { Refused, articleFields, boxFields, kindFits } from "./stock.js";
 
 test("a product's own labels: its host, its mark", () => {
   assert.equal(labelUrl("K7Q2M9"), "HTTPS://PORTAL.DIGITALHOME.CLOUD/T/K7Q2M9");
@@ -33,4 +33,17 @@ test("rooms: a space of the twin, at the top, holding cabinets", () => {
   assert.equal(kindFits("box", "room"), null);
   assert.match(kindFits("room", "cabinet") ?? "", /no box/);
   assert.match(kindFits("cabinet", "box") ?? "", /top place/);
+});
+
+test("a home has no counted parts: every article is tracked unit by unit", () => {
+  assert.equal(articleFields({ name: "Router" }).tracking, "serial", "serial by default");
+  assert.equal(articleFields({ name: "Router" }).unit, "pcs");
+  assert.throws(() => articleFields({ name: "Screws", tracking: "bulk" }), /unit by unit/);
+});
+
+test("an article taken from a marketplace keeps that article's IRI (owl:sameAs)", () => {
+  const iri = "https://digitalhome.cloud/id/market/digitalhome-cloud/HmIP-SWDO";
+  assert.equal(articleFields({ name: "Door contact", sameAs: iri }).sameAs, iri);
+  assert.throws(() => articleFields({ name: "X", sameAs: "urn:x" }), /https/);
+  assert.equal(articleFields({ name: "X", sameAs: null }, { sameAs: iri } as never).sameAs, undefined, "null clears it");
 });

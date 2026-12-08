@@ -62,6 +62,11 @@ export interface Article {
   sheetMd?: { md: string; at: string; by: string };
   /** Where it was bought (ADR-0023): "amazon.de:B0…". */
   supplierRefs?: string[];
+  /**
+   * The same product described elsewhere (owl:sameAs): an article of a
+   * marketplace it was taken from, or of another system it was imported from.
+   */
+  sameAs?: string;
   onHand: number; reserved: number; free: number;
   /** How many of onHand sit in boxes (ADR-0011); never more than onHand. */
   boxed?: number;
@@ -158,8 +163,10 @@ export function articleFields(a: Record<string, unknown>, existing?: Article) {
   if (!name) throw new Refused("An article needs a name.");
   const category = String(a.category ?? existing?.category ?? "other");
   if (!CATEGORIES.includes(category) && !isLegacy(category)) throw new Refused(`No category ${category}.`);
-  const tracking = String(a.tracking ?? existing?.tracking ?? "bulk") as Tracking;
+  const allowed = profile().tracking.length ? profile().tracking : [...TRACKING];
+  const tracking = String(a.tracking ?? existing?.tracking ?? allowed[0]) as Tracking;
   if (!(TRACKING as readonly string[]).includes(tracking)) throw new Refused("An article is tracked in bulk or unit by unit.");
+  if (!allowed.includes(tracking)) throw new Refused(`Here every article is tracked ${allowed[0] === "serial" ? "unit by unit" : "in bulk"}.`);
   if (existing && existing.tracking !== tracking && existing.onHand > 0) {
     throw new Refused("How an article is tracked cannot change while it is in stock.");
   }
@@ -172,6 +179,8 @@ export function articleFields(a: Record<string, unknown>, existing?: Article) {
   }
   const datasheet = text(a.datasheet ?? existing?.datasheet, 500);
   if (datasheet && !/^https:\/\//.test(datasheet)) throw new Refused("A datasheet is an https:// link.");
+  const sameAs = text(a.sameAs === null ? "" : a.sameAs ?? existing?.sameAs, 300);
+  if (sameAs && !/^https:\/\/[^\s<>"{}|\\^`]+$/.test(sameAs)) throw new Refused("The same product elsewhere is an https:// IRI.");
   return {
     name, category: CATEGORIES.includes(category) ? category : legacy(category), tracking, unit, minStock, datasheet,
     manufacturer: text(a.manufacturer ?? existing?.manufacturer, 80),
@@ -182,6 +191,7 @@ export function articleFields(a: Record<string, unknown>, existing?: Article) {
     // m5, the maker's parts, or dhc, a smart-home device (ADR-0022); m5 when not said
     family: (a.family ?? existing?.family) === "dhc" ? "dhc" as const : undefined,
     supplierRefs: supplierRefs(a.supplierRefs ?? existing?.supplierRefs),
+    sameAs,
   };
 }
 

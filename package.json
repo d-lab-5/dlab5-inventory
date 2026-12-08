@@ -1,6 +1,6 @@
 {
   "name": "@dlab5/inventory",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "The inventory both D-LAB-5 products keep: articles, units, boxes, codes, intake and orders, in DynamoDB.",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -11,6 +11,7 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./labels.css": "./dist/react/labels.css",
     "./*": {
       "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
@@ -20,8 +21,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "prepare": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && cp src/react/labels.css dist/react/labels.css",
+    "prepare": "tsc -p tsconfig.build.json && cp src/react/labels.css dist/react/labels.css",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts"
   },
@@ -30,7 +31,10 @@
     "@aws-sdk/client-s3": "^3.658.0",
     "@aws-sdk/lib-dynamodb": "^3.658.0",
     "@aws-sdk/s3-request-presigner": "^3.658.0",
-    "n3": "~1.26.0"
+    "@zxing/library": "^0.21.3",
+    "n3": "~1.26.0",
+    "qrcode-generator": "^2.0.4",
+    "react": "^18.2.0"
   },
   "devDependencies": {
     "@aws-sdk/client-dynamodb": "^3.658.0",
@@ -39,9 +43,13 @@
     "@aws-sdk/s3-request-presigner": "^3.658.0",
     "@types/n3": "~1.26.4",
     "@types/node": "^22.7.0",
+    "@types/react": "^18.3.12",
     "@zazuko/env-node": "^1.0.4",
+    "@zxing/library": "^0.21.3",
     "n3": "~1.26.0",
+    "qrcode-generator": "^2.0.4",
     "rdf-validate-shacl": "^0.6.5",
+    "react": "^18.3.1",
     "tsx": "^4.23.15",
     "typescript": "^5.6.0"
   },
@@ -51,5 +59,31 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "qrcode-generator": {
+      "optional": true
+    },
+    "@zxing/library": {
+      "optional": true
+    },
+    "@aws-sdk/client-dynamodb": {
+      "optional": true
+    },
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/lib-dynamodb": {
+      "optional": true
+    },
+    "@aws-sdk/s3-request-presigner": {
+      "optional": true
+    },
+    "n3": {
+      "optional": true
+    }
   }
 }

@@ -7,6 +7,8 @@
 //   the families of our codes and the mark each prints;
 //   the categories (a two-level SKOS list from the product's ontology);
 //   whether places go up to rooms of the product's twin;
+//   how articles are tracked (in bulk, unit by unit, or only unit by unit);
+//   whether units take on the space of the place they are put in;
 //   the product's own adapters: its workspaces (spaces), connectors, and the
 //   SHACL check of a datasheet.
 
@@ -50,6 +52,17 @@ export interface Profile {
   legacyCategories: Record<string, string>;
   /** Places may sit in a room of the twin (a box of kind "room" carrying its space's IRI). */
   rooms: boolean;
+  /**
+   * How articles may be tracked; the first is the default. ["serial"] where
+   * every thing is its own unit (a home's devices: no counted parts).
+   */
+  tracking: Array<"bulk" | "serial">;
+  /**
+   * Places belong to spaces (a room to its home), and a unit put into a
+   * place takes on its space. Off where spaces are workspaces that reserve
+   * parts (Maker-5): there a unit's space is its reservation.
+   */
+  spacesFollowPlaces: boolean;
   /** Connectors (ADR-0029 in maker-5-shared); empty where a product has none. */
   connectors: ConnectorItem[];
   /** Datasheet characteristics and templates (ADR-0031); none where a product has none. */
@@ -82,6 +95,8 @@ const none: Profile = {
   categories: [{ code: "other", top: "other", label: { en: "Other" } }],
   legacyCategories: {},
   rooms: false,
+  tracking: ["bulk", "serial"],
+  spacesFollowPlaces: false,
   connectors: [],
   spaces: { get: async () => null, ofTenant: async () => [], seen: async () => ({}), active: () => false },
   alias: () => null,

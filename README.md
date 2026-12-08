@@ -38,6 +38,12 @@ import * as store from "@dlab5/inventory/store";
 await store.resolve(actor, "HTTPS://INVENTORY.EXAMPLE.ORG/T/K7Q2M9");
 ```
 
+An Actor's `admin(tenant)` keeps everything of a tenant. A product whose people keep only some spaces of a tenant adds `seesSpace(spaceId)` and `worksSpace(spaceId)` (`src/rights.ts`): such a person sees and works the units, places and codes of those spaces, reads the catalogue, and changes nothing else. Without them an Actor is as before.
+
+### The web side
+
+`@dlab5/inventory/react` (React 18; `qrcode-generator` and `@zxing/library` as peers) has the camera and NFC scanner, the QR, the label sheets and the scanner's flows Put in, Take out and Link to. Wrap a page in `<InventoryProvider>` with the product's client (`read(op, args)`, `change(op, args)`), a `scope(tenantId)` that says which inventory a call is for, its label URL and mark, and its words (a key it lacks falls back to the module's en/de/fr). Import `@dlab5/inventory/labels.css` once: it holds the label geometry and print rules; the product styles the `.inv-*` buttons and inputs.
+
 ### What the profile sets
 
 | Field | What it is |
@@ -47,7 +53,9 @@ await store.resolve(actor, "HTTPS://INVENTORY.EXAMPLE.ORG/T/K7Q2M9");
 | `categories`, `legacyCategories` | The product's two-level category list, from its ontology. |
 | `rooms` | Whether places go up to rooms of the product's twin: a box of kind `room` carrying its space's IRI. |
 | `connectors` | Plugs and sockets, if the product has them. |
-| `spaces` | The product's workspaces, where parts are taken for a product. |
+| `spaces` | The product's spaces: Maker-5's workspaces, where parts are taken for a product; DigitalHome.Cloud's homes. |
+| `tracking` | Which trackings an article may have: `["bulk", "serial"]` (the default), or `["serial"]` where every thing is one unit (DigitalHome.Cloud). |
+| `spacesFollowPlaces` | Whether a unit put into a place of another space becomes that space's (a device carried into another home). Default `false`. |
 | `alias` | The product's older codes, kept working. |
 | `validateSheet` | The SHACL check of a datasheet against the product's shapes. |
 

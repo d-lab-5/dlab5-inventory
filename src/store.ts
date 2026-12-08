@@ -26,6 +26,7 @@ import {
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { profile, type Space } from "./profile.js";
+import { administers, confined, keeps, mustSee, reads, sees, works, type Actor } from "./rights.js";
 import { MAX_PICTURES, PICTURE_ID, ownerKind, pictureFields, pictureKey, roomFor, type Picture } from "./pictures.js";
 import { DOC_ID, MAX_DOCS as MAX_DOCS_ON, docFields, sameDoc, withDocs, type DocFile } from "./docs.js";
 import { MAX_LINES, MAX_OPEN, arrive, fromLine, lineCheckIn, lineFields, lineKey, orderFields, supplierRef, type OrderLine } from "./orders.js";
@@ -44,6 +45,7 @@ import {
 } from "./stock.js";
 
 export { Refused, BadCode, ForeignLabel };
+export type { Actor };
 
 const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 const getSpace = (id: string) => profile().spaces.get(id);
@@ -63,28 +65,8 @@ const T = {
   orders: () => process.env.ORDERS_TABLE_NAME!,
 };
 
-/** Who is asking, and what they may do. */
-export interface Actor {
-  /** For the log: an e-mail, or edge:<id>. */
-  by: string;
-  /** Workspaces whose stock this caller reads. */
-  tenants: Set<string>;
-  /** Edits the catalogue, receives and adjusts stock, mints codes. */
-  admin(tenantId: string): boolean;
-  /** May take parts for this product (it is a member, or an admin of its workspace). */
-  usesSpace(space: Space): boolean;
-}
-
 const now = () => new Date().toISOString();
 const sk = () => `${now()}#${randomBytes(3).toString("hex")}`;
-
-function reads(actor: Actor, tenantId: string) {
-  if (!actor.tenants.has(tenantId)) throw new Refused("You are not in that organisation.");
-}
-function administers(actor: Actor, tenantId: string) {
-  reads(actor, tenantId);
-  if (!actor.admin(tenantId)) throw new Refused("Only the organisation's admins do that.");
-}
 
 async function query<X>(params: Record<string, unknown>, limit = 1000): Promise<X[]> {
   const out: X[] = [];
@@ -181,7 +163,7 @@ export async function categories(actor: Actor, tenantId: string) {
 export async function article(actor: Actor, tenantId: string, id: string) {
   reads(actor, tenantId);
   const a = await mustArticle(tenantId, id);
-  const [units, allocations, movements, codes] = await Promise.all([
+  const [allUnits, allocations, allMovements, codes] = await Promise.all([
     a.tracking === "serial" ? query<Unit>({
       TableName: T.units(), IndexName: "byArticle", KeyConditionExpression: "articleId = :a", ExpressionAttributeValues: { ":a": id },
     }) : Promise.resolve([] as Unit[]),
@@ -191,6 +173,8 @@ export async function article(actor: Actor, tenantId: string, id: string) {
     movementsBy("byArticle", "articleId", id),
     codesOf(id),
   ]);
+  const units = allUnits.filter((u) => sees(actor, tenantId, u.spaceId));
+  const movements = allMovements.filter((m) => sees(actor, tenantId, m.spaceId as string | undefined));
   const held = await query<{ boxId: string; qty: number }>({
     TableName: T.boxStock(), IndexName: "byArticle", KeyConditionExpression: "articleId = :a", ExpressionAttributeValues: { ":a": id },
   });
@@ -217,6 +201,7 @@ export async function article(actor: Actor, tenantId: string, id: string) {
 export async function unit(actor: Actor, tenantId: string, id: string) {
   reads(actor, tenantId);
   const u = await mustUnit(tenantId, id);
+  mustSee(actor, tenantId, u.spaceId, "unit");
   const [a, children, movements, codes, parent, space] = await Promise.all([
     getArticleRow(tenantId, u.articleId),
     query<Unit>({ TableName: T.units(), IndexName: "byParent", KeyConditionExpression: "parentId = :p", ExpressionAttributeValues: { ":p": id } }),
@@ -288,6 +273,13 @@ async function unitBySerial(tenantId: string, serial: string, articleId?: string
  *                                  MAC sticker on a board), else unknown
  */
 export async function resolve(actor: Actor, raw: string) {
+  const r = await resolveCode(actor, raw) as { status: string; tenantId?: string; id?: string; code?: Code };
+  if (!r.tenantId || !r.id || (r.status !== "unit" && r.status !== "box")) return r;
+  const row = r.status === "unit" ? await getUnitRow(r.tenantId, r.id) : await getBoxRow(r.tenantId, r.id);
+  return sees(actor, r.tenantId, row?.spaceId) ? r : { status: "unknown", code: r.code };
+}
+
+async function resolveCode(actor: Actor, raw: string) {
   let code: Code;
   try { code = normalise(raw); } catch (e) {
     // another system's label: say whose, to import the thing from there (phase 4)
@@ -340,6 +332,32 @@ export async function spaceMaterials(actor: Actor, spaceId: string) {
     movements,
   };
 }
+
+/** The units of one space (a home's devices), each with where it is. */
+export async function spaceUnits(actor: Actor, tenantId: string, spaceId: string) {
+  mustSee(actor, tenantId, spaceId, "space");
+  await workspaceOf(tenantId, spaceId);
+  const units = (await query<Unit>({
+    TableName: T.units(), IndexName: "bySpace", KeyConditionExpression: "spaceId = :s", ExpressionAttributeValues: { ":s": spaceId },
+  }, 5000)).filter((u) => u.tenantId === tenantId && u.state !== "retired");
+  const names: Record<string, string> = {};
+  const ids = [...new Set(units.map((u) => u.articleId))];
+  for (let i = 0; i < ids.length; i += 100) Object.assign(names, await articleNames(tenantId, ids.slice(i, i + 100)));
+  const where = placeResolver(tenantId);
+  return Promise.all(units.map(async (u) => {
+    const path = await where(u);
+    return { ...u, articleName: names[u.articleId], path, place: placeText(path) || undefined };
+  }));
+}
+
+/**
+ * Whether a unit put into a place (or into another unit) takes on that
+ * place's space: where the profile says spaces follow places (a device
+ * carried into another home is that home's), and only for a unit in the
+ * store, never one a workspace holds.
+ */
+const follows = (u: Unit, to?: string) =>
+  Boolean(profile().spacesFollowPlaces && to && to !== u.spaceId && u.state === "in-stock");
 
 async function usable(actor: Actor, spaceId: string): Promise<Space> {
   const space = await getSpace(spaceId);
@@ -617,8 +635,14 @@ export async function deleteArticle(actor: Actor, tenantId: string, id: string) 
 
 /** Stock comes in: a quantity of a bulk article, or units of a serialised one. */
 export async function receive(actor: Actor, tenantId: string, articleId: string,
-  r: { qty?: number; units?: Array<{ serial?: string; location?: string }>; note?: string }) {
-  administers(actor, tenantId);
+  r: { qty?: number; units?: Array<{ serial?: string; location?: string }>; note?: string; spaceId?: string; boxId?: string }) {
+  reads(actor, tenantId);
+  // a unit may be born in a space (a home) and a place of it (a room)
+  const place = r.boxId ? await mustBox(tenantId, String(r.boxId)) : undefined;
+  const spaceId = place?.spaceId ?? (r.spaceId ? String(r.spaceId) : undefined);
+  if (place && r.spaceId && place.spaceId !== String(r.spaceId)) throw new Refused("That place is in another space.");
+  keeps(actor, tenantId, spaceId);
+  await workspaceOf(tenantId, spaceId);
   const a = await mustArticle(tenantId, articleId);
   accepted(a);
   const note = String(r.note ?? "").slice(0, 300) || undefined;
@@ -634,6 +658,7 @@ export async function receive(actor: Actor, tenantId: string, articleId: string,
   if (list.length > 40) throw new Refused("At most 40 units at a time.");
   const made: Unit[] = list.map((x) => ({
     tenantId, id: mintId("u"), articleId, state: "in-stock",
+    ...(spaceId ? { spaceId } : {}), ...(place ? { boxId: place.id } : {}),
     serial: String(x.serial ?? "").trim().slice(0, 80) || undefined,
     location: String(x.location ?? a.location ?? "").trim().slice(0, 80) || undefined,
   }));
@@ -641,7 +666,7 @@ export async function receive(actor: Actor, tenantId: string, articleId: string,
     addCounts(tenantId, articleId, { onHand: made.length, free: made.length, reserved: 0 }),
     ...made.flatMap((u) => [
       { Put: { TableName: T.units(), Item: { ...u, createdAt: now() }, ConditionExpression: "attribute_not_exists(id)" } },
-      movement({ tenantId, kind: "receive", articleId, unitId: u.id, qty: 1, by: actor.by, note }),
+      movement({ tenantId, kind: "receive", articleId, unitId: u.id, qty: 1, by: actor.by, note, spaceId, boxId: place?.id }),
     ]),
   ]);
   return { received: made.length, units: made };
@@ -738,8 +763,9 @@ export async function step(actor: Actor, s: Step, spaceId: string, articleId: st
  * can be bound to the right unit. The history keeps a "delete" line.
  */
 export async function deleteUnit(actor: Actor, tenantId: string, unitId: string, note?: unknown) {
-  administers(actor, tenantId);
+  reads(actor, tenantId);
   const u = await mustUnit(tenantId, unitId);
+  keeps(actor, tenantId, u.spaceId);
   const inside = await query<Unit>({
     TableName: T.units(), IndexName: "byParent", KeyConditionExpression: "parentId = :p", ExpressionAttributeValues: { ":p": u.id },
   }, 1);
@@ -769,10 +795,11 @@ export async function changeUnit(actor: Actor, tenantId: string, unitId: string,
     serial?: string; name?: string }) {
   reads(actor, tenantId);
   const u = await mustUnit(tenantId, unitId);
+  works(actor, tenantId, u.spaceId);
   const note = String(ch.note ?? "").slice(0, 300) || undefined;
   if (u.state === "retired") throw new Refused("That unit is retired.");
   if (ch.retire) {
-    administers(actor, tenantId);
+    keeps(actor, tenantId, u.spaceId);
     if (u.state !== "in-stock") throw new Refused("Only a unit in the store is retired: release or return it first.");
     await transact([
       { Update: { TableName: T.units(), Key: { tenantId, id: unitId }, UpdateExpression: "SET #s = :r, updatedAt = :at REMOVE boxId, holder",
@@ -799,6 +826,7 @@ export async function changeUnit(actor: Actor, tenantId: string, unitId: string,
   if (ch.parentId !== undefined) {
     if (ch.parentId) {
       const parent = await mustUnit(tenantId, ch.parentId);
+      works(actor, tenantId, parent.spaceId);
       const cache = new Map<string, string | undefined>([[parent.id, parent.parentId]]);
       const parentOf = (id: string) => cache.get(id);
       // walk up from the parent; fetch each step's own parent
@@ -810,6 +838,7 @@ export async function changeUnit(actor: Actor, tenantId: string, unitId: string,
       if (wouldLoop(unitId, parent.id, parentOf)) throw new Refused("A unit cannot go inside itself.");
       if (parent.state === "retired") throw new Refused("That unit is retired.");
       sets.push("parentId = :p"); values[":p"] = parent.id;
+      if (follows(u, parent.spaceId)) { sets.push("spaceId = :sp"); values[":sp"] = parent.spaceId; }
       // one place (ADR-0027): inside another unit it is wherever that one is
       removes.push("boxId", "holder");
       if (ch.location === undefined) removes.push("#l");
@@ -829,7 +858,7 @@ export async function changeUnit(actor: Actor, tenantId: string, unitId: string,
   // what the unit is called and its serial: corrected by an admin, as the catalogue is
   for (const f of ["serial", "name"] as const) {
     if (ch[f] === undefined) continue;
-    administers(actor, tenantId);
+    keeps(actor, tenantId, u.spaceId);
     const v = String(ch[f]).trim().slice(0, f === "serial" ? 80 : 120);
     if (v === (u[f] ?? "")) continue;
     if (v) { sets.push(`${f} = :${f}`); values[`:${f}`] = v; } else removes.push(f);
@@ -857,6 +886,8 @@ const LINK_NAMES = { "#l": "links", "#b": "linkedBy" };
 export async function linkUnit(actor: Actor, tenantId: string, fromId: string, rel: unknown, toId: string, note?: string) {
   reads(actor, tenantId);
   const [from, to] = await Promise.all([mustUnit(tenantId, fromId), mustUnit(tenantId, toId)]);
+  works(actor, tenantId, from.spaceId);
+  works(actor, tenantId, to.spaceId);
   const r = unitLink(from, to, rel);
   const at = now();
   const [fa, ta] = await Promise.all([getArticleRow(tenantId, from.articleId), getArticleRow(tenantId, to.articleId)]);
@@ -883,6 +914,8 @@ export async function linkUnit(actor: Actor, tenantId: string, fromId: string, r
 export async function unlinkUnit(actor: Actor, tenantId: string, fromId: string, rel: unknown, toId: string) {
   reads(actor, tenantId);
   const [from, to] = await Promise.all([mustUnit(tenantId, fromId), mustUnit(tenantId, toId)]);
+  works(actor, tenantId, from.spaceId);
+  works(actor, tenantId, to.spaceId);
   const i = (from.links ?? []).findIndex((l) => l.to === to.id && l.rel === rel);
   const j = (to.linkedBy ?? []).findIndex((l) => l.from === from.id && l.rel === rel);
   if (i < 0 && j < 0) throw new Refused("Those two are not linked so.");
@@ -904,8 +937,8 @@ export async function unlinkUnit(actor: Actor, tenantId: string, fromId: string,
 /* -------------------------------------------------------------- codes ---- */
 
 /** A batch of blank codes of ours, to print; each is bound later, on the bench. */
-export async function mintCodes(actor: Actor, tenantId: string, n: number, fam: Family = "m5") {
-  administers(actor, tenantId);
+export async function mintCodes(actor: Actor, tenantId: string, n: number, fam?: Family, spaceId?: string) {
+  keeps(actor, tenantId, spaceId);
   const family = familyOf(fam);
   const want = Math.min(Math.max(Math.floor(Number(n)) || 0, 1), 240);
   const out: string[] = [];
@@ -914,7 +947,7 @@ export async function mintCodes(actor: Actor, tenantId: string, n: number, fam: 
     try {
       await doc.send(new PutCommand({
         TableName: T.codes(), ConditionExpression: "attribute_not_exists(pk)",
-        Item: { pk: `m5:${value}`, kind: "m5", value, tenantId, mintedAt: now(), mintedBy: actor.by, ...(family === "dhc" ? { family } : {}) },
+        Item: { pk: `m5:${value}`, kind: "m5", value, tenantId, mintedAt: now(), mintedBy: actor.by, ...(family === "dhc" ? { family } : {}), ...(spaceId ? { spaceId } : {}) },
       }));
       out.push(value);
     } catch (e) {
@@ -924,11 +957,12 @@ export async function mintCodes(actor: Actor, tenantId: string, n: number, fam: 
   return out.map((code) => ({ code, url: labelUrl(code), family }));
 }
 
-async function target(tenantId: string, kind: string, id: string) {
-  if (kind === "article") accepted(await mustArticle(tenantId, id));
-  else if (kind === "unit") await mustUnit(tenantId, id);
-  else if (kind === "box") await mustBox(tenantId, id);
-  else throw new Refused("A code points at an article, a unit or a box.");
+/** The thing a code is bound to must be there; the space it is in, if any. */
+async function target(tenantId: string, kind: string, id: string): Promise<string | undefined> {
+  if (kind === "article") { accepted(await mustArticle(tenantId, id)); return undefined; }
+  if (kind === "unit") return (await mustUnit(tenantId, id)).spaceId;
+  if (kind === "box") return (await mustBox(tenantId, id)).spaceId;
+  throw new Refused("A code points at an article, a unit or a box.");
 }
 
 /**
@@ -938,6 +972,7 @@ async function target(tenantId: string, kind: string, id: string) {
 export async function bindCode(actor: Actor, tenantId: string, raw: string, kind: string, id: string) {
   reads(actor, tenantId);
   const code: Code = normalise(raw);
+  const asked = kind;
   if (code.kind === "ean" && kind !== "article") {
     // A GTIN names the product: it goes on the article. A GS1 code's serial
     // goes on the unit, so the same code finds that unit next time.
@@ -951,7 +986,9 @@ export async function bindCode(actor: Actor, tenantId: string, raw: string, kind
     }
     kind = "article"; id = u.articleId;
   }
-  await target(tenantId, kind, id);
+  const where = await target(tenantId, kind, id);
+  if (kind !== "article") works(actor, tenantId, where);
+  else if (asked !== "unit" && confined(actor, tenantId)) throw new Refused("Only the organisation's admins label an article.");
   const pk = codeKey(code, tenantId);
   try {
     if (code.kind === "m5") {
@@ -983,9 +1020,14 @@ export async function bindCode(actor: Actor, tenantId: string, raw: string, kind
 }
 
 export async function unbindCode(actor: Actor, tenantId: string, raw: string) {
-  administers(actor, tenantId);
+  reads(actor, tenantId);
   const code = normalise(raw);
   const pk = codeKey(code, tenantId);
+  const had = (await doc.send(new GetCommand({ TableName: T.codes(), Key: { pk } }))).Item as
+    { target?: string; targetKind?: string; spaceId?: string } | undefined;
+  if (had?.targetKind === "article") administers(actor, tenantId);
+  else keeps(actor, tenantId, had?.targetKind === "unit" ? (await getUnitRow(tenantId, had.target!))?.spaceId
+    : had?.targetKind === "box" ? (await getBoxRow(tenantId, had.target!))?.spaceId : had?.spaceId);
   await doc.send(new UpdateCommand({
     TableName: T.codes(), Key: { pk },
     UpdateExpression: code.kind === "m5" ? "REMOVE #tg, targetKind, boundBy, boundAt" : "SET retiredAt = :at REMOVE #tg, targetKind",
@@ -1078,7 +1120,7 @@ export async function listBoxes(actor: Actor, tenantId: string, q = "", spaceId 
   const names = Object.fromEntries(all.map((b) => [b.id, b.name]));
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   return all
-    .filter((b) => b.tenantId === tenantId)
+    .filter((b) => b.tenantId === tenantId && sees(actor, tenantId, b.spaceId))
     .filter((b) => words.every((w) => `${b.name} ${b.location ?? ""} ${b.note ?? ""}`.toLowerCase().includes(w)))
     .map(({ links, files, ...b }) => ({ ...b, parentName: b.parentId ? names[b.parentId] : undefined, links: links?.length ?? 0, files: files?.length ?? 0 }))
     .sort((x, y) => x.name.localeCompare(y.name));
@@ -1088,6 +1130,7 @@ export async function listBoxes(actor: Actor, tenantId: string, q = "", spaceId 
 export async function box(actor: Actor, tenantId: string, id: string) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, id);
+  mustSee(actor, tenantId, b.spaceId, "box");
   const [path, boxes, units, lines, codes, movements, space] = await Promise.all([
     boxPath(tenantId, b),
     query<Box>({ TableName: T.boxes(), IndexName: "byParent", KeyConditionExpression: "parentId = :p", ExpressionAttributeValues: { ":p": id } }),
@@ -1121,7 +1164,12 @@ export async function saveBox(actor: Actor, tenantId: string, b: Record<string, 
   reads(actor, tenantId);
   const id = b.id ? String(b.id) : "";
   const existing = id ? await mustBox(tenantId, id) : undefined;
-  const f = boxFields(b, existing);
+  if (existing) works(actor, tenantId, existing.spaceId);
+  // a new place inside another is in its space, unless it says otherwise
+  const parent = !existing && b.parentId ? await mustBox(tenantId, String(b.parentId)) : undefined;
+  if (parent) works(actor, tenantId, parent.spaceId);
+  const f = boxFields(b.spaceId === undefined && parent?.spaceId ? { ...b, spaceId: parent.spaceId } : b, existing);
+  works(actor, tenantId, f.spaceId);
   await workspaceOf(tenantId, f.spaceId);
   const at = now();
   if (existing) {
@@ -1132,8 +1180,7 @@ export async function saveBox(actor: Actor, tenantId: string, b: Record<string, 
     ]);
     return item;
   }
-  let parentId: string | undefined;
-  if (b.parentId) parentId = (await mustBox(tenantId, String(b.parentId))).id;
+  const parentId = parent?.id;
   const item = { ...f, tenantId, id: mintId("x"), parentId, links: [], files: [], createdAt: at, updatedAt: at, createdBy: actor.by };
   await transact([
     { Put: { TableName: T.boxes(), Item: item, ConditionExpression: "attribute_not_exists(id)" } },
@@ -1150,13 +1197,13 @@ export async function saveBox(actor: Actor, tenantId: string, b: Record<string, 
  * as minting is.
  */
 export async function makeBoxes(actor: Actor, tenantId: string, b: Record<string, unknown>) {
-  administers(actor, tenantId);
+  keeps(actor, tenantId, b.spaceId ? String(b.spaceId) : undefined);
   const taken = b.names ? [] : (await listBoxes(actor, tenantId)).map((x) => x.name);   // the numbers in use
   const names = batchNames(b, taken);
   const out: Array<{ id: string; name: string; kind: Box["kind"]; code: string }> = [];
   for (const name of names) {
     const box = await saveBox(actor, tenantId, { name, kind: b.kind, parentId: b.parentId, spaceId: b.spaceId, location: b.location });
-    const [{ code }] = await mintCodes(actor, tenantId, 1, "m5");
+    const [{ code }] = await mintCodes(actor, tenantId, 1, undefined, box.spaceId);
     await bindCode(actor, tenantId, code, "box", box.id);
     out.push({ id: box.id, name: box.name, kind: box.kind, code });
   }
@@ -1167,12 +1214,14 @@ export async function makeBoxes(actor: Actor, tenantId: string, b: Record<string
 export async function moveBox(actor: Actor, tenantId: string, id: string, to: { parentId?: string | null; location?: string }) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, id);
+  works(actor, tenantId, b.spaceId);
   const sets = ["updatedAt = :at"];
   const removes: string[] = [];
   const values: Record<string, unknown> = { ":at": now() };
   let note: string;
   if (to.parentId) {
     const parent = await mustBox(tenantId, String(to.parentId));
+    works(actor, tenantId, parent.spaceId);
     const chain = new Map<string, string | undefined>([[parent.id, parent.parentId]]);
     for (let at = parent.parentId, i = 0; at && i < 12; i++) {
       const p = await getBoxRow(tenantId, at);
@@ -1182,6 +1231,7 @@ export async function moveBox(actor: Actor, tenantId: string, id: string, to: { 
     const why = boxFits(id, parent.id, (x) => chain.get(x)) ?? kindFits(b.kind, parent.kind);
     if (why) throw new Refused(why);
     sets.push("parentId = :p"); values[":p"] = parent.id;
+    if (profile().spacesFollowPlaces && parent.spaceId && parent.spaceId !== b.spaceId) { sets.push("spaceId = :sp"); values[":sp"] = parent.spaceId; }
     removes.push("#l");
     note = `into ${parent.name}`;
   } else {
@@ -1203,8 +1253,9 @@ export async function moveBox(actor: Actor, tenantId: string, id: string, to: { 
 
 /** An empty box can go; one that still holds something cannot. */
 export async function deleteBox(actor: Actor, tenantId: string, id: string) {
-  administers(actor, tenantId);
+  reads(actor, tenantId);
   const got = await box(actor, tenantId, id);
+  keeps(actor, tenantId, got.box.spaceId);
   if (got.boxes.length || got.units.length || got.lines.length) throw new Refused("The box is not empty: take everything out first.");
   for (const f of got.box.files ?? []) await s3.send(new DeleteObjectCommand({ Bucket: BUCKET(), Key: fileKey(tenantId, id, f.id) }));
   await doc.send(new DeleteCommand({ TableName: T.boxes(), Key: { tenantId, id } }));
@@ -1234,17 +1285,20 @@ function allocate(tenantId: string, spaceId: string, articleId: string, q: numbe
 export async function checkIn(actor: Actor, tenantId: string, boxId: string, r: { unitId?: string; articleId?: string; qty?: number; note?: string }) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, boxId);
+  works(actor, tenantId, b.spaceId);
   const note = String(r.note ?? "").slice(0, 300) || undefined;
   if (r.unitId) {
     const u = await mustUnit(tenantId, String(r.unitId));
+    works(actor, tenantId, u.spaceId);
     if (u.state === "retired") throw new Refused("That unit is retired.");
     if (u.boxId === boxId) throw new Refused("It is in this box already.");
+    const move = follows(u, b.spaceId);
     await transact([
       { Update: {
         TableName: T.units(), Key: { tenantId, id: u.id },
-        UpdateExpression: "SET boxId = :b, updatedAt = :at REMOVE holder, parentId, #l",
+        UpdateExpression: `SET boxId = :b, updatedAt = :at${move ? ", spaceId = :sp" : ""} REMOVE holder, parentId, #l`,
         ConditionExpression: "attribute_exists(id)", ExpressionAttributeNames: { "#l": "location" },
-        ExpressionAttributeValues: { ":b": boxId, ":at": now() },
+        ExpressionAttributeValues: { ":b": boxId, ":at": now(), ...(move ? { ":sp": b.spaceId } : {}) },
       } },
       movement({ tenantId, kind: "boxin", boxId, articleId: u.articleId, unitId: u.id, spaceId: u.spaceId ?? b.spaceId, qty: 1, by: actor.by,
         note: [u.boxId ? `from box ${u.boxId}` : u.holder ? `from ${u.holder.by}` : u.parentId ? `out of ${u.parentId}` : "", note].filter(Boolean).join(": ") || undefined }),
@@ -1312,7 +1366,7 @@ export async function moveStock(actor: Actor, tenantId: string, articleId: strin
 export async function checkOut(actor: Actor, tenantId: string, boxId: string,
   r: { unitId?: string; articleId?: string; qty?: number; spaceId?: string; note?: string }) {
   reads(actor, tenantId);
-  await mustBox(tenantId, boxId);
+  works(actor, tenantId, (await mustBox(tenantId, boxId)).spaceId);
   const note = String(r.note ?? "").slice(0, 300) || undefined;
   const spaceId = r.spaceId ? (await usable(actor, String(r.spaceId))).id : undefined;
   const at = now();
@@ -1370,6 +1424,7 @@ export async function checkOut(actor: Actor, tenantId: string, boxId: string,
 export async function addLink(actor: Actor, tenantId: string, boxId: string, l: Record<string, unknown>) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, boxId);
+  works(actor, tenantId, b.spaceId);
   const link: BoxLink = { id: randomBytes(4).toString("hex"), ...linkFields(l), at: now(), by: actor.by };
   await transact([
     { Update: {
@@ -1398,6 +1453,7 @@ async function rewrite(tenantId: string, b: Box & { updatedAt?: string }, field:
 export async function removeLink(actor: Actor, tenantId: string, boxId: string, linkId: string) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, boxId);
+  works(actor, tenantId, b.spaceId);
   const gone = (b.links ?? []).find((l) => l.id === linkId);
   if (!gone) throw new Refused("No such link on this box.");
   await rewrite(tenantId, b, "links", (b.links ?? []).filter((l) => l.id !== linkId), { kind: "link", by: actor.by, note: `removed ${gone.title}` });
@@ -1408,6 +1464,7 @@ export async function removeLink(actor: Actor, tenantId: string, boxId: string, 
 export async function uploadFile(actor: Actor, tenantId: string, boxId: string, f: { name?: string; size?: number; type?: string }) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, boxId);
+  works(actor, tenantId, b.spaceId);
   if ((b.files ?? []).length >= MAX_FILES) throw new Refused(`A box keeps at most ${MAX_FILES} files.`);
   const size = Number(f.size);
   if (!Number.isInteger(size) || size < 1 || size > MAX_FILE_BYTES) throw new Refused("A file is up to 50 MB.");
@@ -1424,6 +1481,7 @@ export async function fileUploaded(actor: Actor, tenantId: string, boxId: string
   f: { fileId?: string; name?: string; type?: string; kind?: string }) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, boxId);
+  works(actor, tenantId, b.spaceId);
   const fileId = String(f.fileId ?? "");
   if (!/^[0-9a-f]{12}$/.test(fileId)) throw new Refused("No such upload.");
   let size = 0;
@@ -1447,6 +1505,7 @@ export async function fileUploaded(actor: Actor, tenantId: string, boxId: string
 export async function fileUrl(actor: Actor, tenantId: string, boxId: string, fileId: string) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, boxId);
+  works(actor, tenantId, b.spaceId);
   const f = (b.files ?? []).find((x) => x.id === fileId);
   if (!f) throw new Refused("No such file on this box.");
   const url = await getSignedUrl(s3, new GetObjectCommand({
@@ -1459,6 +1518,7 @@ export async function fileUrl(actor: Actor, tenantId: string, boxId: string, fil
 export async function removeFile(actor: Actor, tenantId: string, boxId: string, fileId: string) {
   reads(actor, tenantId);
   const b = await mustBox(tenantId, boxId);
+  works(actor, tenantId, b.spaceId);
   const gone = (b.files ?? []).find((x) => x.id === fileId);
   if (!gone) throw new Refused("No such file on this box.");
   await rewrite(tenantId, b, "files", (b.files ?? []).filter((x) => x.id !== fileId), { kind: "file", by: actor.by, note: `removed ${gone.name}` });
@@ -2143,9 +2203,15 @@ async function addPicture(actor: Actor, tenantId: string, ownerId: string, p: Pi
 }
 
 /** A short-lived upload link for one picture; pictureDone() records it once it is there. */
+function mayPicture(actor: Actor, tenantId: string, o: { kind: string; row: object }) {
+  if (o.kind === "unit") works(actor, tenantId, (o.row as Unit).spaceId);
+  else if (confined(actor, tenantId)) throw new Refused("Only the organisation's admins change an article.");
+}
+
 export async function pictureUpload(actor: Actor, tenantId: string, ownerId: string, f: Record<string, unknown>) {
   reads(actor, tenantId);
   const o = await pictureOwner(tenantId, ownerId);
+  mayPicture(actor, tenantId, o);
   roomFor(o.row.photos);
   const { type, size } = pictureFields(f);
   const pictureId = randomBytes(6).toString("hex");
@@ -2157,6 +2223,7 @@ export async function pictureUpload(actor: Actor, tenantId: string, ownerId: str
 
 export async function pictureDone(actor: Actor, tenantId: string, ownerId: string, pictureId: string, type: string, source?: string) {
   reads(actor, tenantId);
+  mayPicture(actor, tenantId, await pictureOwner(tenantId, ownerId));
   if (!PICTURE_ID.test(pictureId)) throw new Refused("No such upload.");
   let size = 0;
   try {
@@ -2171,6 +2238,7 @@ export async function pictureDone(actor: Actor, tenantId: string, ownerId: strin
 export async function pictureRemove(actor: Actor, tenantId: string, ownerId: string, pictureId: string) {
   reads(actor, tenantId);
   const o = await pictureOwner(tenantId, ownerId);
+  mayPicture(actor, tenantId, o);
   const had = (o.row.photos ?? []) as Picture[];
   if (!had.some((p) => p.id === pictureId)) throw new Refused("No such picture on this part.");
   await doc.send(new UpdateCommand({
