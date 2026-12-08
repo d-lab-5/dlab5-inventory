@@ -44,6 +44,8 @@ An Actor's `admin(tenant)` keeps everything of a tenant. A product whose people 
 
 `@dlab5/inventory/react` (React 18; `qrcode-generator` and `@zxing/library` as peers) has the camera and NFC scanner, the QR, the label sheets and the scanner's flows Put in, Take out and Link to. Wrap a page in `<InventoryProvider>` with the product's client (`read(op, args)`, `change(op, args)`), a `scope(tenantId)` that says which inventory a call is for, its label URL and mark, and its words (a key it lacks falls back to the module's en/de/fr). Import `@dlab5/inventory/labels.css` once: it holds the label geometry and print rules; the product styles the `.inv-*` buttons and inputs.
 
+Help on hover is here too, for the whole app and not only the inventory: mount `<HelpLayer />` once and any control with `data-help="…"` shows that sentence above it after a moment (keyboard focus shows it too); `<HelpSwitch label helpOn helpOff />` turns it off, remembered per browser. `prefix` (default `inv`) names the tooltip (`#<prefix>-help`, `.<prefix>-help`), the switch's class and the storage key; the product styles both.
+
 ### What the profile sets
 
 | Field | What it is |

@@ -11,3 +11,4 @@ export { Label, LabelSheet, LAYOUTS, type LabelItem, type Layout } from "./react
 export { TargetPicker, matchesArticle, type Target } from "./react/TargetPicker.js";
 export { PutIn, TakeOut, LinkTo, DoneList } from "./react/Flows.js";
 export { STRINGS } from "./react/strings.js";
+export { HelpLayer, HelpSwitch, useHelpOn, setHelp, type HelpSwitchProps } from "./react/Help.js";
